@@ -1,91 +1,107 @@
 import os
-import json
+from typing import Any, AsyncIterator
+from urllib.parse import quote
+
+import httpx
 import toml
-from typing import Optional
-from fastapi import FastAPI, UploadFile, File, HTTPException, Header
+from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 
-app = FastAPI(title="Heretic AI Backend")
+app = FastAPI(title="HERETIC Worker Bay · Architect Adapter", version="1.0.0")
+ARCHITECT_BASE_URL = os.getenv("ARCHITECT_BASE_URL", "").rstrip("/")
+ARCHITECT_API_TOKEN = os.getenv("ARCHITECT_API_TOKEN", "")
+HERETIC_API_KEY = os.getenv("HERETIC_API_KEY", "")
+CORS_ORIGINS = [v.strip() for v in os.getenv("CORS_ORIGINS", "").split(",") if v.strip()]
+active_config: dict[str, Any] = {}
 
-# CORS configuration - allow all origins for development
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_credentials=False,
+                   allow_methods=["GET", "POST", "OPTIONS"],
+                   allow_headers=["Authorization", "Content-Type"])
 
-# State
-active_config = {}
+class ExecuteRequest(BaseModel):
+    arguments: dict[str, Any] = Field(default_factory=dict)
 
-class ChatRequest(BaseModel):
-    message: str
-    stream: bool = False
+async def require_api_key(authorization: str | None = Header(default=None)):
+    if not HERETIC_API_KEY:
+        raise HTTPException(status_code=503, detail="Backend not configured: set HERETIC_API_KEY.")
+    if authorization != f"Bearer {HERETIC_API_KEY}":
+        raise HTTPException(status_code=401, detail="Missing or invalid bearer token.")
+
+def upstream_url(path: str) -> str:
+    if not ARCHITECT_BASE_URL:
+        raise HTTPException(status_code=503, detail="Set ARCHITECT_BASE_URL to your running Architect Engine URL.")
+    return ARCHITECT_BASE_URL + path
+
+def upstream_headers():
+    h = {"Accept": "application/json"}
+    if ARCHITECT_API_TOKEN:
+        h["Authorization"] = f"Bearer {ARCHITECT_API_TOKEN}"
+    return h
+
+async def architect_request(method: str, path: str, payload=None):
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10)) as client:
+            r = await client.request(method, upstream_url(path), headers=upstream_headers(), json=payload)
+    except httpx.RequestError as exc:
+        raise HTTPException(status_code=502, detail=f"Architect connection failed: {type(exc).__name__}")
+    if r.is_error:
+        raise HTTPException(status_code=r.status_code, detail={"architect_error": r.text[:3000]})
+    try:
+        return r.json()
+    except ValueError:
+        return {"result": r.text}
 
 @app.get("/")
-def health():
-    """Health check endpoint"""
-    return {
-        "status": "online",
-        "engine": "Heretic AI v1.0",
-        "mode": "production"
-    }
+@app.get("/health")
+async def health():
+    return {"status":"online","service":"HERETIC Architect adapter",
+            "architect_configured":bool(ARCHITECT_BASE_URL),
+            "api_key_configured":bool(HERETIC_API_KEY)}
 
-@app.post("/api/chat")
-async def chat(request: ChatRequest):
-    """
-    Main chat endpoint. Processes user messages.
-    In production, this connects to your Heretic model or OpenAI API.
-    """
-    user_message = request.message.strip()
-    
-    if not user_message:
-        raise HTTPException(status_code=400, detail="Message cannot be empty")
-    
-    # Get style modifier from config
-    modifier = active_config.get("style", {}).get("modifier", "Direct and thorough")
-    
-    # Mock response - replace with real model inference
-    response = f"[Heretic]: Processing '{user_message[:40]}...' with modifier: {modifier}"
-    
-    return {"response": response}
+@app.get("/api/architect/projects", dependencies=[Depends(require_api_key)])
+async def projects():
+    return await architect_request("GET","/api/projects")
 
-@app.post("/api/config/load")
+@app.get("/api/architect/projects/{project_name}/tasks", dependencies=[Depends(require_api_key)])
+async def tasks(project_name: str):
+    return await architect_request("GET",f"/api/projects/{quote(project_name,safe='')}/tasks")
+
+@app.post("/api/architect/projects/{project_name}/tasks/{task_name}", dependencies=[Depends(require_api_key)])
+async def execute(project_name: str, task_name: str, body: ExecuteRequest):
+    path=f"/api/projects/{quote(project_name,safe='')}/tasks/{quote(task_name,safe='')}"
+    return await architect_request("POST",path,body.arguments)
+
+@app.get("/api/architect/executions/{execution_id}/events", dependencies=[Depends(require_api_key)])
+async def events(execution_id: str):
+    url=upstream_url(f"/api/executions/{quote(execution_id,safe='')}/events")
+    async def stream() -> AsyncIterator[bytes]:
+        try:
+            async with httpx.AsyncClient(timeout=None) as client:
+                async with client.stream("GET",url,headers={**upstream_headers(),"Accept":"text/event-stream"}) as r:
+                    if r.is_error:
+                        yield b"event: error\ndata: Architect event stream returned HTTP error\n\n"
+                        return
+                    async for chunk in r.aiter_bytes():
+                        yield chunk
+        except httpx.RequestError as exc:
+            yield (f"event: error\ndata: stream disconnected ({type(exc).__name__})\n\n").encode()
+    return StreamingResponse(stream(),media_type="text/event-stream",
+                             headers={"Cache-Control":"no-cache","X-Accel-Buffering":"no"})
+
+@app.post("/api/config/load", dependencies=[Depends(require_api_key)])
 async def load_config(file: UploadFile = File(...)):
-    """
-    Load TOML configuration files
-    """
     global active_config
-    
-    if not file.filename.endswith('.toml'):
-        raise HTTPException(status_code=400, detail="Only .toml files allowed")
-    
+    if not file.filename or not file.filename.endswith(".toml"):
+        raise HTTPException(status_code=400,detail="Only .toml files are accepted.")
     try:
-        content = await file.read()
-        parsed = toml.loads(content.decode("utf-8"))
-        active_config = parsed
-        return {
-            "status": "success",
-            "file": file.filename,
-            "keys": list(parsed.keys())
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Parse error: {str(e)}")
+        active_config=toml.loads((await file.read()).decode("utf-8"))
+    except Exception as exc:
+        raise HTTPException(status_code=400,detail=f"Invalid TOML: {exc}")
+    return {"status":"success","file":file.filename,"keys":list(active_config)}
 
-@app.get("/api/status")
-def status():
-    """Get current system status"""
-    return {
-        "connected": True,
-        "config_loaded": bool(active_config),
-        "config_keys": list(active_config.keys()) if active_config else []
-    }
-
-if __name__ == "__main__":
-    import uvicorn
-    port = int(os.environ.get("PORT", 8000))
-    uvicorn.run(app, host="0.0.0.0", port=port, log_level="info")
+@app.get("/api/status", dependencies=[Depends(require_api_key)])
+async def status():
+    return {"connected":True,"architect_configured":bool(ARCHITECT_BASE_URL),
+            "config_loaded":bool(active_config),"config_keys":list(active_config)}
