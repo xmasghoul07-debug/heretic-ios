@@ -318,8 +318,8 @@
                     this.isOnline = false;
                     this.updateStatus(false);
                     this.log(`$ Connection failed: ${err.message}`, 'error');
-                    this.log('$ Running in demo mode.', 'system');
-                    this.configInfo.textContent = '! Demo mode (no backend)';
+                    this.log('$ Live backend unavailable. No response was generated.', 'system');
+                    this.configInfo.textContent = '! Offline — live backend required';
                 }
             }
 
@@ -342,7 +342,7 @@
                 if (this.isOnline) {
                     await this.sendToBackend(message);
                 } else {
-                    this.sendDemoResponse(message);
+                    this.log('$ Not sent: backend is offline. Reconnect before trying again.', 'error');
                 }
 
                 this.sendBtn.disabled = false;
@@ -368,25 +368,6 @@
                 } catch (err) {
                     this.log(`$ Error: ${err.message}`, 'error');
                 }
-            }
-
-            sendDemoResponse(message) {
-                const lower = message.toLowerCase();
-                let response = '';
-
-                if (lower.includes('hello') || lower.includes('hi')) {
-                    response = '$ Hello! I\'m Heretic AI running in demo mode. Connect a backend to enable live responses.';
-                } else if (lower.includes('what') || lower.includes('who')) {
-                    response = '$ I\'m Heretic AI, an uncensored language model assistant. This is the demo version.';
-                } else if (lower.includes('how')) {
-                    response = '$ To use live AI: 1) Deploy backend 2) Update backend URL 3) Reconnect';
-                } else if (lower.includes('help')) {
-                    response = '$ Commands: chat freely, or deploy a backend for live LLM responses.';
-                } else {
-                    response = `$ [DEMO] Received: "${message}" - Connect backend for real responses.`;
-                }
-
-                this.log(response, 'system');
             }
 
             log(text, type = 'system') {
