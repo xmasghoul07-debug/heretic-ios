@@ -47,10 +47,8 @@ async def chat(request: ChatRequest):
     # Get style modifier from config
     modifier = active_config.get("style", {}).get("modifier", "Direct and thorough")
     
-    # Mock response - replace with real model inference
-    response = f"[Heretic]: Processing '{user_message[:40]}...' with modifier: {modifier}"
-    
-    return {"response": response}
+    # This legacy entry point has no live inference provider configured.
+    raise HTTPException(status_code=503, detail="Live model backend is not configured.")
 
 @app.post("/api/config/load")
 async def load_config(file: UploadFile = File(...)):
