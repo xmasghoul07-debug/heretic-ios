@@ -9,17 +9,19 @@ from worker_bay import router as worker_bay_router
 
 app = FastAPI(title="Heretic AI Backend")
 
-allowed_origins = [
-    origin.strip()
-    for origin in os.getenv(
-        "ALLOWED_ORIGINS",
-        "http://localhost:8000,http://127.0.0.1:8000",
-    ).split(",")
+allowed_origins = {
+    origin.strip().rstrip("/")
+    for origin in [
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
+        "https://tangerine-paprenjak-7eac0b.netlify.app",
+        *os.getenv("ALLOWED_ORIGINS", "").split(","),
+    ]
     if origin.strip()
-]
+}
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=allowed_origins,
+    allow_origins=sorted(allowed_origins),
     allow_credentials=False,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
