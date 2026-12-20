@@ -19,7 +19,7 @@ TOOLS = [
     {"id": "primes", "name": "Prime number finder", "description": "Calculates prime numbers up to a requested limit (maximum 100,000)."},
     {"id": "snake_game", "name": "Snake game template", "description": "Returns a self-contained HTML5 Canvas Snake game; does not execute it."},
     {"id": "cube", "name": "3D cube template", "description": "Returns a self-contained rotating CSS cube demo; does not execute it."},
-    {"id": "obliter(a|e)us_audit", "name": "Registered-tool audit", "description": "Reports the tools actually registered by this backend; does not claim external tools are present."},
+    {"id": "registered_tool_audit", "name": "Registered-tool audit", "description": "Reports the tools actually registered by this backend; does not claim external tools are present."},
 ]
 
 
@@ -138,7 +138,7 @@ def get_task(task_id: str, authorization: str | None = Header(default=None)) -> 
 def cancel_task(task_id: str, authorization: str | None = Header(default=None)) -> dict[str, str]:
     _authorize(authorization)
     with _tasks_lock:
-        result = _tasks.pop(task_id, None)
+        result = _tasks.get(task_id)
     if result is None:
-        raise HTTPException(status_code=404, detail="Task not found or already removed.")
-    return {"status": "cancelled", "task_id": task_id}
+        raise HTTPException(status_code=404, detail="Task not found or expired.")
+    raise HTTPException(status_code=409, detail="Tasks run immediately and cannot be cancelled after completion.")
